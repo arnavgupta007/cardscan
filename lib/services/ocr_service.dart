@@ -1,4 +1,7 @@
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
+import 'dart:io';
+
+import 'ocr_preprocessor.dart';
 
 /// One recognized line and the image from which ML Kit extracted it.
 class OcrLine {
@@ -35,20 +38,25 @@ class OcrResult {
 
 /// Runs on-device Latin-script text recognition using Google ML Kit.
 class OcrService {
+  OcrService({OcrPreprocessor? preprocessor})
+    : _preprocessor = preprocessor ?? OcrPreprocessor();
+  final OcrPreprocessor _preprocessor;
+
   /// Extracts text and line geometry from a single image.
   Future<OcrResult> extractText(String imagePath) {
     return extractTextFromImages([imagePath]);
   }
 
   /// Extracts text from the front image and optional back image in order.
-  Future<OcrResult> extractTextFromImages(List<String> imagePaths) async {
+  Future<OcrResult> extractTextFromImages(
+    List<String> imagePaths, {
+    bool preprocess = true,
+  }) async {
     if (imagePaths.isEmpty) {
       return const OcrResult(fullText: '', lines: []);
     }
 
-    final recognizer = TextRecognizer(
-      script: TextRecognitionScript.latin,
-    );
+    final recognizer = TextRecognizer(script: TextRecognitionScript.latin);
 
     try {
       final textParts = <String>[];
@@ -56,8 +64,27 @@ class OcrService {
 
       for (var imageIndex = 0; imageIndex < imagePaths.length; imageIndex++) {
         final imagePath = imagePaths[imageIndex];
-        final inputImage = InputImage.fromFilePath(imagePath);
-        final recognizedText = await recognizer.processImage(inputImage);
+        String ocrPath = imagePath;
+        String? processedPath;
+        if (preprocess) {
+          try {
+            processedPath = await _preprocessor.createProcessedCopy(imagePath);
+            ocrPath = processedPath;
+          } catch (_) {
+            // Keep the existing photo path as a safe fallback.
+          }
+        }
+        final RecognizedText recognizedText;
+        try {
+          final inputImage = InputImage.fromFilePath(ocrPath);
+          recognizedText = await recognizer.processImage(inputImage);
+        } finally {
+          if (processedPath != null) {
+            try {
+              await File(processedPath).delete();
+            } catch (_) {}
+          }
+        }
 
         if (recognizedText.text.trim().isNotEmpty) {
           textParts.add(recognizedText.text);

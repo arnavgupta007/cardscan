@@ -176,6 +176,11 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
       }
       return;
     }
+    try {
+      await db.saveCardPhotos(card.cardId, widget.imagePaths);
+    } catch (_) {
+      // Image retention is optional; reviewed contact fields remain saved.
+    }
 
     var message = 'Saved on this device. Sign in to back up to Google Sheets.';
     if (user != null) {
@@ -486,6 +491,15 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
                   width: 138,
                   height: 88,
                   fit: BoxFit.cover,
+                  errorBuilder: (context, error, stackTrace) => Container(
+                    width: 138,
+                    height: 88,
+                    color: Theme.of(
+                      context,
+                    ).colorScheme.surfaceContainerHighest,
+                    alignment: Alignment.center,
+                    child: const Icon(Icons.broken_image_outlined),
+                  ),
                 ),
               ),
               const SizedBox(height: 4),

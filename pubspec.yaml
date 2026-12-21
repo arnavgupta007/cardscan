@@ -28,12 +28,33 @@ dependencies:
   shared_preferences: ^2.5.6
   connectivity_plus: ^7.3.2
   uuid: ^4.5.2
+  image: ^4.5.4
 
   material_ui: any
 dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
+  flutter_launcher_icons: ^0.14.4
+  flutter_native_splash: ^2.4.8
+  shared_preferences_platform_interface: ^2.4.2
 
 flutter:
   uses-material-design: true
+
+flutter_launcher_icons:
+  android: true
+  image_path: assets/icon/cardscan_icon.png
+  adaptive_icon_background: "#F7F8F7"
+  adaptive_icon_foreground: assets/icon/cardscan_icon.png
+  min_sdk_android: 21
+
+flutter_native_splash:
+  android: true
+  ios: false
+  web: false
+  color: "#F7F8F7"
+  image: assets/icon/cardscan_icon.png
+  android_12:
+    color: "#F7F8F7"
+    image: assets/icon/cardscan_icon.png

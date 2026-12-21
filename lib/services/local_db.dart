@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
@@ -75,12 +76,13 @@ class LocalDb {
     final directory = await getApplicationDocumentsDirectory();
     return openDatabase(
       path.join(directory.path, 'cardscan.db'),
-      version: 4,
+      version: 5,
       onCreate: (db, version) async {
         await db.execute(
           '''CREATE TABLE cards (id INTEGER PRIMARY KEY AUTOINCREMENT, cardId TEXT NOT NULL UNIQUE, name TEXT NOT NULL, designation TEXT NOT NULL, company TEXT NOT NULL, phone TEXT NOT NULL, email TEXT NOT NULL, website TEXT NOT NULL, address TEXT NOT NULL, notes TEXT NOT NULL, scannedAt TEXT NOT NULL, syncStatus TEXT NOT NULL DEFAULT 'local only', syncEmail TEXT, everSynced INTEGER NOT NULL DEFAULT 0)''',
         );
         await _createQueue(db);
+        await _createPhotos(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
@@ -114,6 +116,7 @@ class LocalDb {
           );
         }
         if (oldVersion < 4) await _createQueue(db);
+        if (oldVersion < 5) await _createPhotos(db);
       },
     );
   }
@@ -121,6 +124,48 @@ class LocalDb {
   static Future<void> _createQueue(DatabaseExecutor db) => db.execute(
     '''CREATE TABLE pending_operations (id INTEGER PRIMARY KEY AUTOINCREMENT, cardId TEXT NOT NULL, type TEXT NOT NULL CHECK(type IN ('update','delete')), email TEXT NOT NULL, payload TEXT, createdAt TEXT NOT NULL)''',
   );
+
+  static Future<void> _createPhotos(DatabaseExecutor db) => db.execute(
+    '''CREATE TABLE card_photos (id INTEGER PRIMARY KEY AUTOINCREMENT, cardId TEXT NOT NULL, side TEXT NOT NULL, path TEXT NOT NULL, UNIQUE(cardId, side))''',
+  );
+
+  /// Picker images are temporary. Keep saved card photos in app-private
+  /// Documents/card_photos until the user deletes photos or the card.
+  Future<void> saveCardPhotos(String cardId, List<String> sourcePaths) async {
+    final root = await getApplicationDocumentsDirectory();
+    final folder = Directory(path.join(root.path, 'card_photos'));
+    await folder.create(recursive: true);
+    final db = await database;
+    for (var i = 0; i < sourcePaths.length && i < 2; i++) {
+      final source = File(sourcePaths[i]);
+      if (!await source.exists()) continue;
+      final side = i == 0 ? 'front' : 'back';
+      final target = File(path.join(folder.path, '${cardId}_$side.jpg'));
+      await source.copy(target.path);
+      await db.insert('card_photos', {
+        'cardId': cardId,
+        'side': side,
+        'path': target.path,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    }
+  }
+
+  Future<int> deleteStoredPhotos() async {
+    final db = await database;
+    final rows = await db.query('card_photos', columns: ['path']);
+    await db.delete('card_photos');
+    var removed = 0;
+    for (final row in rows) {
+      try {
+        final file = File(row['path'] as String);
+        if (await file.exists()) {
+          await file.delete();
+          removed++;
+        }
+      } catch (_) {}
+    }
+    return removed;
+  }
 
   Future<int> insert(
     BusinessCard card, {
@@ -268,7 +313,13 @@ class LocalDb {
   /// Deletes locally and persists a remote delete in the same SQLite transaction.
   Future<bool> deleteSaved(SavedCard saved) async {
     final db = await database;
-    return db.transaction((txn) async {
+    final photos = await db.query(
+      'card_photos',
+      columns: ['path'],
+      where: 'cardId = ?',
+      whereArgs: [saved.card.cardId],
+    );
+    final queued = await db.transaction((txn) async {
       final currentRows = await txn.query(
         'cards',
         where: 'id = ?',
@@ -278,6 +329,11 @@ class LocalDb {
       if (currentRows.isEmpty) return false;
       final current = _saved(currentRows.first);
       await txn.delete('cards', where: 'id = ?', whereArgs: [saved.id]);
+      await txn.delete(
+        'card_photos',
+        where: 'cardId = ?',
+        whereArgs: [current.card.cardId],
+      );
       await txn.delete(
         'pending_operations',
         where: 'cardId = ? AND type = ?',
@@ -294,15 +350,30 @@ class LocalDb {
       }
       return false;
     });
+    for (final row in photos) {
+      try {
+        final file = File(row['path'] as String);
+        if (await file.exists()) await file.delete();
+      } catch (_) {}
+    }
+    return queued;
   }
 
   Future<int> delete(int id) async =>
       (await database).delete('cards', where: 'id = ?', whereArgs: [id]);
   Future<void> deleteAllLocalData() async {
     final db = await database;
+    final photos = await db.query('card_photos', columns: ['path']);
     await db.transaction((txn) async {
       await txn.delete('cards');
       await txn.delete('pending_operations');
+      await txn.delete('card_photos');
     });
+    for (final row in photos) {
+      try {
+        final file = File(row['path'] as String);
+        if (await file.exists()) await file.delete();
+      } catch (_) {}
+    }
   }
 }

@@ -1,12 +1,13 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../services/ocr_service.dart';
+import '../settings/preprocessing_provider.dart';
 
 /// Up to two selected image paths: front first, then optional back.
 final capturedImageProvider =
     NotifierProvider<CapturedImagesNotifier, List<String>>(
-  CapturedImagesNotifier.new,
-);
+      CapturedImagesNotifier.new,
+    );
 
 class CapturedImagesNotifier extends Notifier<List<String>> {
   @override
@@ -29,8 +30,12 @@ class OcrResultNotifier extends AsyncNotifier<OcrResult> {
   final OcrService _ocrService = OcrService();
 
   @override
-  Future<OcrResult> build() {
+  Future<OcrResult> build() async {
     final imagePaths = ref.watch(capturedImageProvider);
-    return _ocrService.extractTextFromImages(imagePaths);
+    final preprocess = await ref.watch(ocrPreprocessingProvider.future);
+    return _ocrService.extractTextFromImages(
+      imagePaths,
+      preprocess: preprocess,
+    );
   }
 }

@@ -93,22 +93,29 @@ class _ScanScreenState extends ConsumerState<ScanScreen> {
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
-  void _showSettingsMessage() {
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: const Text(
-            'Camera access is turned off. Open Settings to allow CardScan to use it.',
+  Future<void> _showSettingsMessage() async {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Camera permission is off'),
+        content: const Text(
+          'CardScan needs camera access to take a card photo. Open Android Settings and allow Camera, or choose a photo from your gallery.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Not now'),
           ),
-          action: SnackBarAction(
-            label: 'Open Settings',
+          FilledButton(
             onPressed: () async {
+              Navigator.pop(dialogContext);
               await openAppSettings();
             },
+            child: const Text('Open Settings'),
           ),
-        ),
-      );
+        ],
+      ),
+    );
   }
 
   @override
@@ -159,7 +166,7 @@ class _ScanScreenState extends ConsumerState<ScanScreen> {
             ),
             const SizedBox(height: 10),
             Text(
-              'Place the card on a flat surface with good lighting.',
+              'Place the card on a plain surface, fill the frame, avoid shadows.',
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.bodyLarge,
             ),
