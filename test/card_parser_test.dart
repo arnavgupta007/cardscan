@@ -1,4 +1,3 @@
-import 'package:card_scan/models/business_card.dart';
 import 'package:card_scan/services/card_parser.dart';
 import 'package:card_scan/services/ocr_service.dart';
 import 'package:flutter_test/flutter_test.dart';

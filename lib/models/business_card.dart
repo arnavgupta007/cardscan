@@ -1,6 +1,9 @@
+import 'package:uuid/uuid.dart';
+
 /// A business card and the fields saved to the user's spreadsheet.
 class BusinessCard {
-  const BusinessCard({
+  BusinessCard({
+    String? cardId,
     this.name = '',
     this.designation = '',
     this.company = '',
@@ -10,8 +13,9 @@ class BusinessCard {
     this.address = '',
     this.notes = '',
     required this.scannedAt,
-  });
+  }) : cardId = cardId ?? const Uuid().v4();
 
+  final String cardId;
   final String name;
   final String designation;
   final String company;
@@ -23,19 +27,21 @@ class BusinessCard {
   final DateTime scannedAt;
 
   Map<String, dynamic> toJson() => {
-        'name': name,
-        'designation': designation,
-        'company': company,
-        'phone': phone,
-        'email': email,
-        'website': website,
-        'address': address,
-        'notes': notes,
-        'scannedAt': scannedAt.toIso8601String(),
-      };
+    'cardId': cardId,
+    'name': name,
+    'designation': designation,
+    'company': company,
+    'phone': phone,
+    'email': email,
+    'website': website,
+    'address': address,
+    'notes': notes,
+    'scannedAt': scannedAt.toIso8601String(),
+  };
 
   factory BusinessCard.fromJson(Map<String, dynamic> json) {
     return BusinessCard(
+      cardId: json['cardId'] as String?,
       name: json['name'] as String? ?? '',
       designation: json['designation'] as String? ?? '',
       company: json['company'] as String? ?? '',
@@ -49,6 +55,7 @@ class BusinessCard {
   }
 
   BusinessCard copyWith({
+    String? cardId,
     String? name,
     String? designation,
     String? company,
@@ -60,6 +67,7 @@ class BusinessCard {
     DateTime? scannedAt,
   }) {
     return BusinessCard(
+      cardId: cardId ?? this.cardId,
       name: name ?? this.name,
       designation: designation ?? this.designation,
       company: company ?? this.company,
@@ -72,16 +80,17 @@ class BusinessCard {
     );
   }
 
-  /// Returns cells in the sheet column order, ending with the scan date.
+  /// Returns cells in sheet order: eight contact fields, date, stable ID.
   List<String> toSheetRow() => [
-        name,
-        designation,
-        company,
-        phone,
-        email,
-        website,
-        address,
-        notes,
-        scannedAt.toIso8601String(),
-      ];
+    name,
+    designation,
+    company,
+    phone,
+    email,
+    website,
+    address,
+    notes,
+    scannedAt.toIso8601String(),
+    cardId,
+  ];
 }

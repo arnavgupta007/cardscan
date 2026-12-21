@@ -1,13 +1,17 @@
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../features/history/history_providers.dart';
+import '../../features/auth/auth_provider.dart';
 import '../../models/business_card.dart';
 import '../../services/card_parser.dart';
 import '../../services/local_db.dart';
 import '../../services/ocr_service.dart';
+import '../../services/sheets_service.dart';
+import '../../services/sheets_logic.dart';
+import '../../features/sync/sync_providers.dart';
 import 'review_validation.dart';
 
 class ReviewScreen extends ConsumerStatefulWidget {
@@ -150,15 +154,16 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
       notes: _controllers['notes']!.text.trim(),
       scannedAt: widget.parsedCard.card.scannedAt,
     );
+    final user = ref.read(authProvider).asData?.value;
+    final db = LocalDb.instance;
+    int localId;
     try {
-      await LocalDb.instance.insert(card);
-      ref.invalidate(savedCardsProvider);
-      if (!mounted) return;
-      final messenger = ScaffoldMessenger.of(context);
-      _allowPop = true;
-      Navigator.of(context).popUntil((route) => route.isFirst);
-      messenger.showSnackBar(
-        const SnackBar(content: Text('Card saved successfully.')),
+      localId = await db.insert(
+        card,
+        syncStatus: user == null
+            ? CardSyncStatus.localOnly
+            : CardSyncStatus.pending,
+        syncEmail: user?.email,
       );
     } catch (_) {
       if (mounted) {
@@ -169,7 +174,105 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
           ),
         );
       }
+      return;
     }
+
+    var message = 'Saved on this device. Sign in to back up to Google Sheets.';
+    if (user != null) {
+      try {
+        final sheets = ref.read(sheetsServiceProvider);
+        final duplicate = await sheets.findDuplicate(user.email, card);
+        if (duplicate == null) {
+          await sheets.appendCard(user.email, card);
+          await db.setSyncStatus(
+            localId,
+            CardSyncStatus.synced,
+            syncEmail: user.email,
+          );
+          message =
+              '${sheets.takeNotice(user.email) ?? ''}Card saved to Google Sheets.';
+        } else {
+          final choice = await _askDuplicateChoice(duplicate);
+          if (!mounted) return;
+          switch (choice) {
+            case _DuplicateChoice.skip:
+            case null:
+              await db.setSyncStatus(localId, CardSyncStatus.localOnly);
+              message = 'Card saved locally. Google Sheets backup was skipped.';
+              break;
+            case _DuplicateChoice.saveAnyway:
+              await sheets.appendCard(user.email, card);
+              await db.setSyncStatus(
+                localId,
+                CardSyncStatus.synced,
+                syncEmail: user.email,
+              );
+              message =
+                  '${sheets.takeNotice(user.email) ?? ''}Card saved to Google Sheets.';
+              break;
+            case _DuplicateChoice.updateExisting:
+              await sheets.updateExisting(
+                user.email,
+                duplicate.rowNumber,
+                card,
+              );
+              await db.setSyncStatus(
+                localId,
+                CardSyncStatus.synced,
+                syncEmail: user.email,
+              );
+              message =
+                  '${sheets.takeNotice(user.email) ?? ''}Existing Google Sheets contact updated.';
+              break;
+          }
+        }
+      } on SheetsSyncException catch (error) {
+        message = error.message;
+        if (error.statusCode == 401 || error.statusCode == 403) {
+          message =
+              '${error.message} The card is pending locally; sign out and sign in again to reconnect.';
+        }
+      } catch (_) {
+        message = 'Card saved locally and is waiting to sync to Google Sheets.';
+      }
+    }
+
+    ref.invalidate(savedCardsProvider);
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    _allowPop = true;
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    messenger.showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<_DuplicateChoice?> _askDuplicateChoice(SheetDuplicate duplicate) {
+    final matched = [
+      if (duplicate.emailMatched) 'email',
+      if (duplicate.phoneMatched) 'phone',
+    ].join(' and ');
+    return showDialog<_DuplicateChoice>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('This contact already exists'),
+        content: Text('A saved contact has the same $matched.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, _DuplicateChoice.skip),
+            child: const Text('Skip'),
+          ),
+          TextButton(
+            onPressed: () =>
+                Navigator.pop(context, _DuplicateChoice.saveAnyway),
+            child: const Text('Save anyway'),
+          ),
+          FilledButton(
+            onPressed: () =>
+                Navigator.pop(context, _DuplicateChoice.updateExisting),
+            child: const Text('Update existing'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _showRawText() async {
@@ -449,3 +552,5 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     );
   }
 }
+
+enum _DuplicateChoice { skip, saveAnyway, updateExisting }

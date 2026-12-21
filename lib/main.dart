@@ -1,9 +1,13 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'features/history/history_screen.dart';
+import 'features/auth/auth_provider.dart';
+import 'features/auth/login_screen.dart';
 import 'features/scan/scan_providers.dart';
 import 'features/scan/scan_screen.dart';
+import 'features/sync/sync_providers.dart';
+import 'features/settings/settings_screen.dart';
 
 void main() {
   runApp(const ProviderScope(child: CardScanApp()));
@@ -33,7 +37,34 @@ class CardScanApp extends StatelessWidget {
           ),
         ),
       ),
-      home: const HomeScreen(),
+      home: const AuthEntry(),
+    );
+  }
+}
+
+class AuthEntry extends ConsumerWidget {
+  const AuthEntry({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    ref.watch(pendingSyncCoordinatorProvider);
+    final auth = ref.watch(authProvider);
+    return auth.when(
+      loading: () =>
+          const Scaffold(body: Center(child: CircularProgressIndicator())),
+      error: (error, stack) => LoginScreen(
+        onContinueWithoutSignIn: () => Navigator.of(context).pushReplacement(
+          MaterialPageRoute<void>(builder: (_) => const HomeScreen()),
+        ),
+      ),
+      data: (user) => user == null
+          ? LoginScreen(
+              onContinueWithoutSignIn: () =>
+                  Navigator.of(context).pushReplacement(
+                    MaterialPageRoute<void>(builder: (_) => const HomeScreen()),
+                  ),
+            )
+          : const HomeScreen(),
     );
   }
 }
@@ -43,14 +74,64 @@ class HomeScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    ref.watch(pendingSyncCoordinatorProvider);
+    final auth = ref.watch(authProvider);
+    final user = auth.asData?.value;
     return Scaffold(
-      appBar: AppBar(title: const Text('CardScan')),
+      appBar: AppBar(
+        title: const Text('CardScan'),
+        actions: [
+          IconButton(
+            tooltip: 'Settings',
+            icon: const Icon(Icons.settings_outlined),
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => const SettingsScreen()),
+            ),
+          ),
+        ],
+      ),
       body: Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              if (user != null) ...[
+                CircleAvatar(
+                  radius: 30,
+                  backgroundImage: user.photoUrl == null
+                      ? null
+                      : NetworkImage(user.photoUrl!),
+                  child: user.photoUrl == null
+                      ? const Icon(Icons.person_outline, size: 30)
+                      : null,
+                ),
+                const SizedBox(height: 8),
+                Text(user.name, style: Theme.of(context).textTheme.titleMedium),
+                Text(user.email, style: Theme.of(context).textTheme.bodySmall),
+                TextButton.icon(
+                  onPressed: auth.isLoading
+                      ? null
+                      : () => ref.read(authProvider.notifier).signOut(),
+                  icon: const Icon(Icons.logout),
+                  label: const Text('Sign out'),
+                ),
+                const SizedBox(height: 12),
+              ] else ...[
+                OutlinedButton.icon(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => LoginScreen(
+                        onContinueWithoutSignIn: () =>
+                            Navigator.of(context).pop(),
+                      ),
+                    ),
+                  ),
+                  icon: const Icon(Icons.login),
+                  label: const Text('Sign in with Google'),
+                ),
+                const SizedBox(height: 12),
+              ],
               Icon(
                 Icons.badge_outlined,
                 size: 72,
