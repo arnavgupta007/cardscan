@@ -7,6 +7,7 @@ import 'package:googleapis_auth/googleapis_auth.dart' as google_auth;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/business_card.dart';
+import '../models/card_category.dart';
 import 'auth_service.dart';
 import 'local_db.dart';
 import 'sheets_logic.dart';
@@ -28,6 +29,12 @@ abstract interface class SheetsGateway {
   );
   Future<void> hideCardIdColumn(String spreadsheetId);
   void close();
+}
+
+abstract interface class CategorySheetsGateway {
+  Future<String> createSpreadsheetNamed(String title);
+  Future<void> renameSpreadsheet(String spreadsheetId, String title);
+  Future<void> deleteSpreadsheet(String spreadsheetId);
 }
 
 typedef SheetsGatewayFactory =
@@ -63,7 +70,7 @@ class PreferencesSheetIdStore implements SheetIdStore {
 }
 
 /// Production bridge to the version-pinned Sheets v4 and Drive v3 clients.
-class GoogleSheetsGateway implements SheetsGateway {
+class GoogleSheetsGateway implements SheetsGateway, CategorySheetsGateway {
   GoogleSheetsGateway(this._client)
     : _sheets = sheets.SheetsApi(_client),
       _drive = drive.DriveApi(_client);
@@ -91,11 +98,14 @@ class GoogleSheetsGateway implements SheetsGateway {
 
   @override
   Future<String> createSpreadsheet() async {
+    return createSpreadsheetNamed('CardScan - My Business Cards');
+  }
+
+  @override
+  Future<String> createSpreadsheetNamed(String title) async {
     final created = await _sheets.spreadsheets.create(
       sheets.Spreadsheet(
-        properties: sheets.SpreadsheetProperties(
-          title: 'CardScan - My Business Cards',
-        ),
+        properties: sheets.SpreadsheetProperties(title: title),
         sheets: <sheets.Sheet>[
           sheets.Sheet(
             properties: sheets.SheetProperties(title: 'Cards', sheetId: 0),
@@ -201,6 +211,17 @@ class GoogleSheetsGateway implements SheetsGateway {
       id,
     );
     return id;
+  }
+
+  @override
+  Future<void> renameSpreadsheet(String spreadsheetId, String title) async {
+    await _drive.files.update(drive.File(name: title), spreadsheetId,
+        $fields: 'id,name');
+  }
+
+  @override
+  Future<void> deleteSpreadsheet(String spreadsheetId) async {
+    await _drive.files.delete(spreadsheetId);
   }
 
   @override
@@ -378,25 +399,43 @@ class SheetsService {
     return GoogleSheetsGateway(client);
   }
 
-  Future<String> getOrCreateSpreadsheetId(String email) async {
-    final saved = await _idStore.read(email);
+  Future<String> getOrCreateSpreadsheetId(String email, {String categoryId = CardCategory.generalId}) async {
+    final db = LocalDb.instance;
+    final category = (await db.getCategories()).where((item) => item.id == categoryId).firstOrNull;
+    final categoryName = category?.name ?? 'General';
+    var saved = await db.readCategorySheet(email, categoryId);
+    // Preserve the Step 7/8/9 preference key as the General sheet mapping.
+    if (saved == null && categoryId == CardCategory.generalId) {
+      saved = await _idStore.read(email);
+      if (saved != null) await db.writeCategorySheet(email, categoryId, saved);
+    }
     if (saved != null && saved.isNotEmpty) {
+      final savedId = saved;
       try {
-        await _run<void>((gateway) => gateway.verifySpreadsheet(saved));
-        return saved;
+        await _run<void>((gateway) => gateway.verifySpreadsheet(savedId));
+        return savedId;
       } on SheetsSyncException catch (error) {
         if (error.statusCode != 403 && error.statusCode != 404) rethrow;
-        await _idStore.remove(email);
+        await db.removeCategorySheet(email, categoryId);
+        if (categoryId == CardCategory.generalId) await _idStore.remove(email);
         _noticesByEmail[email.trim().toLowerCase()] =
-            'Your previous Google Sheet was deleted or inaccessible. CardScan created a new one. ';
+            'Your ${categoryName} Google Sheet was deleted or inaccessible. CardScan created a replacement. ';
       }
     }
-    final id = await _run<String>((gateway) => gateway.createSpreadsheet());
-    await _idStore.write(email, id);
+    final title = categoryId == CardCategory.generalId && saved == null
+        ? 'CardScan - My Business Cards' : 'CardScan - $categoryName';
+    final id = await _run<String>((gateway) {
+      if (gateway is CategorySheetsGateway) {
+        return (gateway as CategorySheetsGateway).createSpreadsheetNamed(title);
+      }
+      return gateway.createSpreadsheet();
+    });
+    await db.writeCategorySheet(email, categoryId, id);
+    if (categoryId == CardCategory.generalId) await _idStore.write(email, id);
     return id;
   }
 
-  Future<void> _ensureCardIdColumn(String email, String spreadsheetId) async {
+  Future<void> _ensureCardIdColumn(String email, String spreadsheetId, String categoryId) async {
     // This migration only writes IDs for rows whose identity and scan time map
     // to a local card. Other manually maintained rows remain untouched.
     await _run<void>((gateway) async {
@@ -409,7 +448,8 @@ class SheetsService {
         await gateway.writeCardIdCell(spreadsheetId, 1, 'Card ID');
       }
       await gateway.hideCardIdColumn(spreadsheetId);
-      final local = await LocalDb.instance.getAll();
+      final local = (await LocalDb.instance.getAll())
+          .where((saved) => saved.card.categoryId == categoryId).toList();
       final rows = await gateway.readRowsWithIds(spreadsheetId);
       for (var rowIndex = 1; rowIndex < rows.length; rowIndex++) {
         final row = rows[rowIndex];
@@ -446,7 +486,7 @@ class SheetsService {
   }
 
   Future<SheetDuplicate?> findDuplicate(String email, BusinessCard card) async {
-    final id = await getOrCreateSpreadsheetId(email);
+    final id = await getOrCreateSpreadsheetId(email, categoryId: card.categoryId);
     final rows = await _run<List<List<Object?>>>(
       (gateway) => gateway.readContactRows(id),
     );
@@ -454,8 +494,8 @@ class SheetsService {
   }
 
   Future<String> appendCard(String email, BusinessCard card) async {
-    final id = await getOrCreateSpreadsheetId(email);
-    await _ensureCardIdColumn(email, id);
+    final id = await getOrCreateSpreadsheetId(email, categoryId: card.categoryId);
+    await _ensureCardIdColumn(email, id, card.categoryId);
     final row = SheetsLogic.buildRow(card);
     await _run<void>((gateway) => gateway.appendRow(id, row));
     return id;
@@ -466,22 +506,22 @@ class SheetsService {
     int rowNumber,
     BusinessCard card,
   ) async {
-    final id = await getOrCreateSpreadsheetId(email);
+    final id = await getOrCreateSpreadsheetId(email, categoryId: card.categoryId);
     await _run<void>(
       (gateway) => gateway.updateRow(id, rowNumber, SheetsLogic.buildRow(card)),
     );
     return id;
   }
 
-  Future<void> deleteByCardId(String email, String cardId) async {
-    final id = await getOrCreateSpreadsheetId(email);
-    await _ensureCardIdColumn(email, id);
+  Future<void> deleteByCardId(String email, String cardId, {String categoryId = CardCategory.generalId}) async {
+    final id = await getOrCreateSpreadsheetId(email, categoryId: categoryId);
+    await _ensureCardIdColumn(email, id, categoryId);
     await _run<void>((gateway) => gateway.deleteCardRow(id, cardId));
   }
 
   Future<void> updateByCardId(String email, BusinessCard card) async {
-    final id = await getOrCreateSpreadsheetId(email);
-    await _ensureCardIdColumn(email, id);
+    final id = await getOrCreateSpreadsheetId(email, categoryId: card.categoryId);
+    await _ensureCardIdColumn(email, id, card.categoryId);
     final found = await _run<bool>(
       (gateway) => gateway.updateCardRow(id, card),
     );
@@ -491,9 +531,26 @@ class SheetsService {
       );
   }
 
-  Future<String> spreadsheetUrl(String email) async {
-    final id = await getOrCreateSpreadsheetId(email);
+  Future<String> spreadsheetUrl(String email, {String categoryId = CardCategory.generalId}) async {
+    final id = await getOrCreateSpreadsheetId(email, categoryId: categoryId);
     return 'https://docs.google.com/spreadsheets/d/$id/edit';
+  }
+
+  Future<String?> existingSpreadsheetId(String email, {String categoryId = CardCategory.generalId}) async {
+    final dbId = await LocalDb.instance.readCategorySheet(email, categoryId);
+    if (dbId != null) return dbId;
+    return categoryId == CardCategory.generalId ? _idStore.read(email) : null;
+  }
+
+  Future<void> renameCategorySheet(String email, String categoryId, String name) async {
+    final id = await LocalDb.instance.readCategorySheet(email, categoryId);
+    if (id == null) return;
+    await _run<void>((gateway) {
+      if (gateway is CategorySheetsGateway) {
+        return (gateway as CategorySheetsGateway).renameSpreadsheet(id, 'CardScan - $name');
+      }
+      throw const SheetsSyncException('This Google Sheets connection cannot rename files.');
+    });
   }
 
   Future<int> syncPending(String email, {LocalDb? database}) async {
@@ -528,7 +585,33 @@ class SheetsService {
     for (final operation in operations) {
       try {
         if (operation.type == 'delete') {
-          await deleteByCardId(email, operation.cardId);
+          await deleteByCardId(email, operation.cardId,
+              categoryId: operation.card?.categoryId ?? CardCategory.generalId);
+        } else if (operation.type == 'move' && operation.card != null) {
+          // Destination first; updateByCardId is idempotent because it updates
+          // an existing Card ID row on retry instead of appending a duplicate.
+          await updateByCardId(email, operation.card!);
+          final source = operation.sourceCategoryId;
+          if (source != null) {
+            await deleteByCardId(email, operation.cardId, categoryId: source);
+          }
+          final matches = (await db.getAll()).where((item) => item.card.cardId == operation.cardId);
+          if (matches.isNotEmpty) await db.setSyncStatus(matches.first.id, CardSyncStatus.synced, syncEmail: email);
+        } else if (operation.type == 'rename') {
+          final raw = operation.payload;
+          if (raw != null) {
+            await renameCategorySheet(email, raw['categoryId'] as String, raw['name'] as String);
+          }
+        } else if (operation.type == 'deleteSheet') {
+          final id = operation.payload?['spreadsheetId'] as String?;
+          if (id != null && id.isNotEmpty) {
+            await _run<void>((gateway) {
+              if (gateway is CategorySheetsGateway) {
+                return (gateway as CategorySheetsGateway).deleteSpreadsheet(id);
+              }
+              throw const SheetsSyncException('This Google Drive connection cannot delete files.');
+            });
+          }
         } else if (operation.card != null) {
           await updateByCardId(email, operation.card!);
           final matches = (await db.getAll()).where(

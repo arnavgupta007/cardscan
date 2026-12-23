@@ -12,6 +12,10 @@ import 'features/scan/scan_screen.dart';
 import 'features/sync/sync_providers.dart';
 import 'features/settings/settings_screen.dart';
 import 'features/privacy/consent_gate.dart';
+import 'features/categories/category_providers.dart';
+import 'features/history/history_providers.dart';
+import 'features/categories/manage_categories_screen.dart';
+import 'services/category_logic.dart';
 
 final GlobalKey<ScaffoldMessengerState> appMessengerKey =
     GlobalKey<ScaffoldMessengerState>();
@@ -106,43 +110,32 @@ class HomeScreen extends ConsumerWidget {
     ref.watch(pendingSyncCoordinatorProvider);
     final auth = ref.watch(authProvider);
     final user = auth.asData?.value;
+    final categories = ref.watch(categoriesProvider).asData?.value ?? const [];
+    final saved = ref.watch(savedCardsProvider).asData?.value ?? const [];
     final colors = Theme.of(context).colorScheme;
     return Scaffold(
       appBar: AppBar(
-        titleSpacing: 20,
-        title: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.badge_outlined, size: 34, color: colors.primary),
-            const SizedBox(width: 13),
-            Container(width: 1.5, height: 38, color: colors.outlineVariant),
-            const SizedBox(width: 15),
-            RichText(
-              text: TextSpan(
-                style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                  fontSize: 26,
-                  letterSpacing: -.7,
-                  fontWeight: FontWeight.w500,
-                ),
-                children: [
-                  TextSpan(
-                    text: 'Card',
-                    style: TextStyle(color: colors.onSurface),
-                  ),
-                  TextSpan(
-                    text: 'Scan',
-                    style: TextStyle(
-                      color: colors.primary,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ],
+        titleSpacing: 18,
+        title: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(Icons.badge_outlined, size: 30, color: colors.primary),
+          const SizedBox(width: 11),
+          RichText(text: TextSpan(style: Theme.of(context).textTheme.titleLarge?.copyWith(fontSize: 24, letterSpacing: -.55, fontWeight: FontWeight.w500), children: [
+            TextSpan(text: 'Card', style: TextStyle(color: colors.onSurface)),
+            TextSpan(text: 'Scan', style: TextStyle(color: colors.primary, fontWeight: FontWeight.w700)),
+          ])),
+        ]),
+        backgroundColor: const Color(0xfff4faf7),
+        actions: [
+          if (user != null)
+            Padding(
+              padding: const EdgeInsets.only(right: 2),
+              child: CircleAvatar(
+                radius: 15,
+                backgroundColor: const Color(0xffef7900),
+                backgroundImage: user.photoUrl?.isNotEmpty == true ? NetworkImage(user.photoUrl!) : null,
+                child: user.photoUrl?.isNotEmpty == true ? null : Text((user.name.isNotEmpty ? user.name[0] : 'A').toUpperCase(), style: const TextStyle(color: Colors.white, fontSize: 13)),
               ),
             ),
-          ],
-        ),
-        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-        actions: [
           IconButton(
             tooltip: 'Settings',
             icon: const Icon(Icons.settings_outlined),
@@ -152,115 +145,153 @@ class HomeScreen extends ConsumerWidget {
           ),
         ],
       ),
-      body: Stack(
-        children: [
-          const Positioned.fill(
-            child: CustomPaint(painter: _DashboardBackgroundPainter()),
-          ),
-          SafeArea(
-            child: LayoutBuilder(
-              builder: (context, constraints) => SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(24, 20, 24, 28),
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 460),
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(
-                        minHeight: constraints.maxHeight - 48,
-                      ),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          _AccountHeader(
-                            name: user?.name,
-                            email: user?.email,
-                            photoUrl: user?.photoUrl,
-                            signedIn: user != null,
-                            busy: auth.isLoading,
-                            onSignOut: () =>
-                                ref.read(authProvider.notifier).signOut(),
-                            onSignIn: () => Navigator.of(context).push(
-                              MaterialPageRoute<void>(
-                                builder: (_) => LoginScreen(
-                                  onContinueWithoutSignIn: () =>
-                                      Navigator.of(context).pop(),
-                                ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 14),
-                          const SizedBox(
-                            height: 190,
-                            width: double.infinity,
-                            child: CustomPaint(
-                              painter: _CardScanIllustrationPainter(),
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            'Keep every connection close',
-                            textAlign: TextAlign.center,
-                            style: Theme.of(context).textTheme.headlineSmall
-                                ?.copyWith(
-                                  fontSize: 25,
-                                  fontWeight: FontWeight.w600,
-                                  letterSpacing: -.65,
-                                ),
-                          ),
-                          const SizedBox(height: 8),
-                          Text(
-                            'Scan a business card to get started.',
-                            textAlign: TextAlign.center,
-                            style: Theme.of(context).textTheme.bodyLarge
-                                ?.copyWith(color: colors.onSurfaceVariant),
-                          ),
-                          const SizedBox(height: 22),
-                          SizedBox(
-                            width: 230,
-                            child: FilledButton.icon(
-                              onPressed: () {
-                                ref
-                                    .read(capturedImageProvider.notifier)
-                                    .clear();
-                                Navigator.of(context).push(
-                                  MaterialPageRoute<void>(
-                                    builder: (_) => const ScanScreen(),
-                                  ),
-                                );
-                              },
-                              icon: const Icon(Icons.document_scanner_outlined),
-                              label: const Text('Scan Card'),
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                          SizedBox(
-                            width: 230,
-                            child: OutlinedButton.icon(
-                              onPressed: () => Navigator.of(context).push(
-                                MaterialPageRoute<void>(
-                                  builder: (_) => const HistoryScreen(),
-                                ),
-                              ),
-                              icon: const Icon(Icons.folder_open_outlined),
-                              label: const Text('Saved cards'),
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: colors.primary,
-                                side: BorderSide(color: colors.outlineVariant),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
+      backgroundColor: const Color(0xfff3f9f6),
+      body: SafeArea(
+        child: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 20),
+          children: [
+            Container(
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+              decoration: BoxDecoration(color: const Color(0xffeaf5f0), border: Border.all(color: const Color(0xffc9e2d8)), borderRadius: BorderRadius.circular(16)),
+              child: Column(children: [
+                SizedBox(
+                  height: 132,
+                  child: Center(
+                    child: SizedBox(
+                      width: 270,
+                      height: 132,
+                      child: CustomPaint(painter: const _CardScanIllustrationPainter()),
                     ),
                   ),
                 ),
+                Text('Keep every connection close', textAlign: TextAlign.center, style: Theme.of(context).textTheme.titleLarge?.copyWith(fontSize: 20, fontWeight: FontWeight.w700, color: const Color(0xff123f35))),
+                const SizedBox(height: 4),
+                Text('Scan a business card to get started.', style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: colors.onSurfaceVariant)),
+                const SizedBox(height: 14),
+                SizedBox(width: double.infinity, height: 46, child: FilledButton.icon(
+                  onPressed: () {
+                    ref.read(capturedImageProvider.notifier).clear();
+                    Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const ScanScreen()));
+                  },
+                  icon: const Icon(Icons.document_scanner_outlined, size: 19), label: const Text('Scan Card'),
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    minimumSize: const Size.fromHeight(46),
+                    textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
+                    iconSize: 18,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                )),
+              ]),
+            ),
+            const SizedBox(height: 14),
+            Material(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(12),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const HistoryScreen())),
+                child: Container(
+                  height: 50,
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  decoration: BoxDecoration(border: Border.all(color: const Color(0xffd7e8e0)), borderRadius: BorderRadius.circular(12)),
+                  child: Row(children: [Icon(Icons.folder_open_outlined, color: colors.primary, size: 20), const SizedBox(width: 10), const Text('Saved cards', style: TextStyle(fontWeight: FontWeight.w500)), const Spacer(), CircleAvatar(radius: 12, backgroundColor: const Color(0xffe5f3ed), child: Text('${saved.length}', style: TextStyle(color: colors.primary, fontSize: 12))), const SizedBox(width: 8), Icon(Icons.chevron_right, color: colors.outline)]),
+                ),
               ),
             ),
-          ),
+            const SizedBox(height: 18),
+            Row(children: [
+              Expanded(child: Text('Your categories', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600))),
+              TextButton.icon(
+                onPressed: () => _createHomeCategory(context, ref),
+                icon: const Icon(Icons.add, size: 17),
+                label: const Text('New'),
+                style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 8)),
+              ),
+            ]),
+            const SizedBox(height: 9),
+            GridView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: categories.length,
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 2, mainAxisExtent: 54, crossAxisSpacing: 10, mainAxisSpacing: 9),
+              itemBuilder: (context, index) {
+                final category = categories[index];
+                final count = saved.where((item) => item.card.categoryId == category.id).length;
+                final categoryColor = Color(category.colorValue);
+                return Material(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(11),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(11),
+                    onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => HistoryScreen(initialCategoryId: category.id))),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      decoration: BoxDecoration(border: Border.all(color: const Color(0xffd7e8e0)), borderRadius: BorderRadius.circular(11)),
+                      child: Row(children: [Container(width: 10, height: 10, decoration: BoxDecoration(color: categoryColor, shape: BoxShape.circle)), const SizedBox(width: 8), Expanded(child: Text(category.name, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13))), const SizedBox(width: 5), CircleAvatar(radius: 11, backgroundColor: categoryColor.withValues(alpha: .13), child: Text('$count', style: TextStyle(fontSize: 11, color: categoryColor, fontWeight: FontWeight.w600)))]),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+      bottomNavigationBar: NavigationBar(
+        height: 62,
+        selectedIndex: 0,
+        destinations: const [
+          NavigationDestination(icon: Icon(Icons.home_outlined), selectedIcon: Icon(Icons.home), label: 'Home'),
+          NavigationDestination(icon: Icon(Icons.document_scanner_outlined), label: 'Scan'),
+          NavigationDestination(icon: Icon(Icons.bookmark_border), selectedIcon: Icon(Icons.bookmark), label: 'Saved'),
+          NavigationDestination(icon: Icon(Icons.grid_view_outlined), label: 'Categories'),
         ],
+        onDestinationSelected: (index) {
+          if (index == 1) {
+            ref.read(capturedImageProvider.notifier).clear();
+            Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const ScanScreen()));
+          } else if (index == 2) {
+            Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const HistoryScreen()));
+          } else if (index == 3) {
+            Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const ManageCategoriesScreen()));
+          }
+        },
       ),
     );
   }
+}
+
+Future<void> _createHomeCategory(BuildContext context, WidgetRef ref) async {
+  final controller = TextEditingController();
+  const palette = [0xff176b5b, 0xff3157a4, 0xffa45b20, 0xff7556a8, 0xffbf466b];
+  var color = palette.first;
+  String? error;
+  await showDialog<void>(
+    context: context,
+    builder: (dialogContext) => StatefulBuilder(
+      builder: (dialogContext, setDialogState) => AlertDialog(
+        title: const Text('New category'),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          TextField(controller: controller, maxLength: 40, decoration: InputDecoration(labelText: 'Name', errorText: error)),
+          const SizedBox(height: 10),
+          Wrap(spacing: 7, children: [for (final swatch in palette)
+            InkWell(onTap: () => setDialogState(() => color = swatch), child: CircleAvatar(radius: 15, backgroundColor: Color(swatch), child: color == swatch ? const Icon(Icons.check, size: 16, color: Colors.white) : null)),
+          ]),
+        ]),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Cancel')),
+          FilledButton(onPressed: () async {
+            final categories = ref.read(categoriesProvider).asData?.value ?? const [];
+            final validation = CategoryLogic.validateName(controller.text, categories);
+            if (validation != null) { setDialogState(() => error = validation); return; }
+            await ref.read(categoriesProvider.notifier).add(controller.text, color);
+            if (dialogContext.mounted) Navigator.pop(dialogContext);
+          }, child: const Text('Create')),
+        ],
+      ),
+    ),
+  );
+  controller.dispose();
 }
 
 class _AccountHeader extends StatelessWidget {

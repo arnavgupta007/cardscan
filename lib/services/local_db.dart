@@ -7,6 +7,7 @@ import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 
 import '../models/business_card.dart';
+import '../models/card_category.dart';
 
 class SavedCard {
   const SavedCard({
@@ -30,12 +31,16 @@ class PendingCardOperation {
     required this.type,
     required this.email,
     this.card,
+    this.sourceCategoryId,
+    this.payload,
   });
   final int id;
   final String cardId;
   final String type;
   final String email;
   final BusinessCard? card;
+  final String? sourceCategoryId;
+  final Map<String, dynamic>? payload;
 }
 
 abstract final class CardSyncStatus {
@@ -76,13 +81,15 @@ class LocalDb {
     final directory = await getApplicationDocumentsDirectory();
     return openDatabase(
       path.join(directory.path, 'cardscan.db'),
-      version: 5,
+      version: 8,
       onCreate: (db, version) async {
         await db.execute(
-          '''CREATE TABLE cards (id INTEGER PRIMARY KEY AUTOINCREMENT, cardId TEXT NOT NULL UNIQUE, name TEXT NOT NULL, designation TEXT NOT NULL, company TEXT NOT NULL, phone TEXT NOT NULL, email TEXT NOT NULL, website TEXT NOT NULL, address TEXT NOT NULL, notes TEXT NOT NULL, scannedAt TEXT NOT NULL, syncStatus TEXT NOT NULL DEFAULT 'local only', syncEmail TEXT, everSynced INTEGER NOT NULL DEFAULT 0)''',
+          '''CREATE TABLE cards (id INTEGER PRIMARY KEY AUTOINCREMENT, cardId TEXT NOT NULL UNIQUE, categoryId TEXT NOT NULL DEFAULT '${CardCategory.generalId}', name TEXT NOT NULL, designation TEXT NOT NULL, company TEXT NOT NULL, phone TEXT NOT NULL, email TEXT NOT NULL, website TEXT NOT NULL, address TEXT NOT NULL, notes TEXT NOT NULL, scannedAt TEXT NOT NULL, syncStatus TEXT NOT NULL DEFAULT 'local only', syncEmail TEXT, everSynced INTEGER NOT NULL DEFAULT 0)''',
         );
         await _createQueue(db);
         await _createPhotos(db);
+        await _createCategoryTables(db);
+        await _seedCategories(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
@@ -117,17 +124,170 @@ class LocalDb {
         }
         if (oldVersion < 4) await _createQueue(db);
         if (oldVersion < 5) await _createPhotos(db);
+        if (oldVersion < 6) {
+          await db.execute(
+            "ALTER TABLE cards ADD COLUMN categoryId TEXT NOT NULL DEFAULT '${CardCategory.generalId}'",
+          );
+          await _createCategoryTables(db);
+          await _seedCategories(db);
+        }
+        if (oldVersion < 7) {
+          await db.execute('ALTER TABLE pending_operations RENAME TO pending_operations_v6');
+          await db.execute('''CREATE TABLE pending_operations (id INTEGER PRIMARY KEY AUTOINCREMENT, cardId TEXT NOT NULL, type TEXT NOT NULL CHECK(type IN ('update','delete','move','rename')), email TEXT NOT NULL, payload TEXT, createdAt TEXT NOT NULL)''');
+          await db.execute('''INSERT INTO pending_operations (id, cardId, type, email, payload, createdAt)
+            SELECT id, cardId, type, email, payload, createdAt FROM pending_operations_v6''');
+          await db.execute('DROP TABLE pending_operations_v6');
+        }
+        if (oldVersion < 8) {
+          await db.execute('ALTER TABLE pending_operations RENAME TO pending_operations_v7');
+          await db.execute('''CREATE TABLE pending_operations (id INTEGER PRIMARY KEY AUTOINCREMENT, cardId TEXT NOT NULL, type TEXT NOT NULL CHECK(type IN ('update','delete','move','rename','deleteSheet')), email TEXT NOT NULL, payload TEXT, createdAt TEXT NOT NULL)''');
+          await db.execute('''INSERT INTO pending_operations (id, cardId, type, email, payload, createdAt)
+            SELECT id, cardId, type, email, payload, createdAt FROM pending_operations_v7''');
+          await db.execute('DROP TABLE pending_operations_v7');
+        }
       },
     );
   }
 
   static Future<void> _createQueue(DatabaseExecutor db) => db.execute(
-    '''CREATE TABLE pending_operations (id INTEGER PRIMARY KEY AUTOINCREMENT, cardId TEXT NOT NULL, type TEXT NOT NULL CHECK(type IN ('update','delete')), email TEXT NOT NULL, payload TEXT, createdAt TEXT NOT NULL)''',
+    '''CREATE TABLE pending_operations (id INTEGER PRIMARY KEY AUTOINCREMENT, cardId TEXT NOT NULL, type TEXT NOT NULL CHECK(type IN ('update','delete','move','rename','deleteSheet')), email TEXT NOT NULL, payload TEXT, createdAt TEXT NOT NULL)''',
   );
 
   static Future<void> _createPhotos(DatabaseExecutor db) => db.execute(
     '''CREATE TABLE card_photos (id INTEGER PRIMARY KEY AUTOINCREMENT, cardId TEXT NOT NULL, side TEXT NOT NULL, path TEXT NOT NULL, UNIQUE(cardId, side))''',
   );
+
+  static Future<void> _createCategoryTables(DatabaseExecutor db) async {
+    await db.execute('''CREATE TABLE categories (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+      colorValue INTEGER NOT NULL, sortOrder INTEGER NOT NULL,
+      createdAt TEXT NOT NULL, isDefault INTEGER NOT NULL DEFAULT 0)''');
+    await db.execute('''CREATE TABLE category_sheets (
+      email TEXT NOT NULL, categoryId TEXT NOT NULL, spreadsheetId TEXT NOT NULL,
+      PRIMARY KEY(email, categoryId))''');
+  }
+
+  static Future<void> _seedCategories(DatabaseExecutor db) async {
+    final now = DateTime.now().toIso8601String();
+    const seeds = <(String, String, int, int, bool)>[
+      (CardCategory.generalId, 'General', 0xff0b765f, 0, true),
+      ('00000000-0000-4000-8000-000000000002', 'Defence', 0xff3157a4, 1, false),
+      ('00000000-0000-4000-8000-000000000003', 'Private Business', 0xffa45b20, 2, false),
+      ('00000000-0000-4000-8000-000000000004', 'Education & Government', 0xff7556a8, 3, false),
+    ];
+    for (final seed in seeds) {
+      await db.insert('categories', {
+        'id': seed.$1,
+        'name': seed.$2,
+        'colorValue': seed.$3,
+        'sortOrder': seed.$4,
+        'createdAt': now,
+        'isDefault': seed.$5 ? 1 : 0,
+      }, conflictAlgorithm: ConflictAlgorithm.ignore);
+    }
+  }
+
+  Future<List<CardCategory>> getCategories() async =>
+      (await (await database).query('categories', orderBy: 'sortOrder, name'))
+          .map((row) => CardCategory.fromJson(row))
+          .toList();
+
+  Future<int> categoryCount(String categoryId) async =>
+      Sqflite.firstIntValue(await (await database).rawQuery(
+        'SELECT COUNT(*) FROM cards WHERE categoryId = ?', [categoryId],
+      )) ?? 0;
+
+  Future<void> saveCategory(CardCategory category) async {
+    await (await database).insert('categories', category.toJson(),
+        conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<void> updateCategory(CardCategory category) async {
+    await (await database).update('categories', category.toJson(),
+        where: 'id = ?', whereArgs: [category.id]);
+  }
+
+  Future<void> renameCategory(CardCategory category, String name, int colorValue) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.update('categories', {'name': name.trim(), 'colorValue': colorValue}, where: 'id = ?', whereArgs: [category.id]);
+      final links = await txn.query('category_sheets', columns: ['email'], where: 'categoryId = ?', whereArgs: [category.id]);
+      for (final link in links) {
+        await txn.insert('pending_operations', {
+          'cardId': 'category:${category.id}', 'type': 'rename',
+          'email': link['email'], 'payload': jsonEncode({'categoryId': category.id, 'name': name.trim()}),
+          'createdAt': DateTime.now().toIso8601String(),
+        });
+      }
+    });
+  }
+
+  Future<void> moveCardsToCategory(String fromId, String toId) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      final rows = await txn.query('cards', where: 'categoryId = ?', whereArgs: [fromId]);
+      for (final row in rows) {
+        final saved = _saved(row);
+        final moved = saved.card.copyWith(categoryId: toId);
+        await txn.update('cards', {...moved.toJson(), 'syncStatus': saved.everSynced ? CardSyncStatus.pending : saved.syncStatus}, where: 'id = ?', whereArgs: [saved.id]);
+        if (saved.everSynced && saved.syncEmail != null) {
+          await txn.insert('pending_operations', {
+            'cardId': moved.cardId, 'type': 'move', 'email': saved.syncEmail,
+            'payload': jsonEncode({...moved.toJson(), 'sourceCategoryId': fromId}),
+            'createdAt': DateTime.now().toIso8601String(),
+          });
+        }
+      }
+    });
+  }
+
+  Future<void> reorderCategories(List<CardCategory> categories) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      for (var i = 0; i < categories.length; i++) {
+        await txn.update('categories', {'sortOrder': i},
+            where: 'id = ?', whereArgs: [categories[i].id]);
+      }
+    });
+  }
+
+  Future<void> deleteCategory(String id) async {
+    if (id == CardCategory.generalId) throw StateError('General cannot be deleted.');
+    final db = await database;
+    await db.transaction((txn) async {
+      final references = await txn.query('cards', columns: ['id'], where: 'categoryId = ?', whereArgs: [id], limit: 1);
+      if (references.isNotEmpty) throw StateError('Move cards before deleting this category.');
+      final sheets = await txn.query('category_sheets', where: 'categoryId = ?', whereArgs: [id]);
+      for (final sheet in sheets) {
+        await txn.insert('pending_operations', {
+          'cardId': 'sheet:$id',
+          'type': 'deleteSheet',
+          'email': sheet['email'],
+          'payload': jsonEncode({'spreadsheetId': sheet['spreadsheetId']}),
+          'createdAt': DateTime.now().toIso8601String(),
+        });
+      }
+      await txn.delete('category_sheets', where: 'categoryId = ?', whereArgs: [id]);
+      await txn.delete('categories', where: 'id = ?', whereArgs: [id]);
+    });
+  }
+
+  Future<String?> readCategorySheet(String email, String categoryId) async {
+    final rows = await (await database).query('category_sheets', columns: ['spreadsheetId'],
+      where: 'email = ? AND categoryId = ?', whereArgs: [email.trim().toLowerCase(), categoryId], limit: 1);
+    return rows.isEmpty ? null : rows.first['spreadsheetId'] as String;
+  }
+
+  Future<void> writeCategorySheet(String email, String categoryId, String spreadsheetId) async {
+    await (await database).insert('category_sheets', {
+      'email': email.trim().toLowerCase(), 'categoryId': categoryId, 'spreadsheetId': spreadsheetId,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<void> removeCategorySheet(String email, String categoryId) async {
+    await (await database).delete('category_sheets', where: 'email = ? AND categoryId = ?',
+      whereArgs: [email.trim().toLowerCase(), categoryId]);
+  }
 
   /// Picker images are temporary. Keep saved card photos in app-private
   /// Documents/card_photos until the user deletes photos or the card.
@@ -212,7 +372,7 @@ class LocalDb {
     return db.transaction((txn) async {
       final oldRows = await txn.query(
         'cards',
-        columns: ['everSynced', 'syncEmail'],
+        columns: ['everSynced', 'syncEmail', 'categoryId'],
         where: 'id = ?',
         whereArgs: [id],
         limit: 1,
@@ -245,11 +405,14 @@ class LocalDb {
           where: "cardId = ? AND type = 'update'",
           whereArgs: [card.cardId],
         );
+        final moved = row['categoryId'] != card.categoryId;
         await txn.insert('pending_operations', {
           'cardId': card.cardId,
-          'type': 'update',
+          'type': moved ? 'move' : 'update',
           'email': email,
-          'payload': jsonEncode(card.toJson()),
+          'payload': jsonEncode(moved
+              ? {...card.toJson(), 'sourceCategoryId': row['categoryId']}
+              : card.toJson()),
           'createdAt': DateTime.now().toIso8601String(),
         });
       }
@@ -294,11 +457,17 @@ class LocalDb {
           cardId: r['cardId'] as String,
           type: r['type'] as String,
           email: r['email'] as String,
-          card: r['payload'] == null
+          card: r['payload'] == null || r['type'] == 'rename'
               ? null
               : BusinessCard.fromJson(
                   jsonDecode(r['payload'] as String) as Map<String, dynamic>,
                 ),
+          sourceCategoryId: r['payload'] == null
+              ? null
+              : (jsonDecode(r['payload'] as String) as Map<String, dynamic>)['sourceCategoryId'] as String?,
+          payload: r['payload'] == null
+              ? null
+              : jsonDecode(r['payload'] as String) as Map<String, dynamic>,
         ),
       ),
     );
@@ -344,6 +513,7 @@ class LocalDb {
           'cardId': current.card.cardId,
           'type': 'delete',
           'email': current.syncEmail,
+          'payload': jsonEncode(current.card.toJson()),
           'createdAt': DateTime.now().toIso8601String(),
         });
         return true;
@@ -368,6 +538,9 @@ class LocalDb {
       await txn.delete('cards');
       await txn.delete('pending_operations');
       await txn.delete('card_photos');
+      await txn.delete('category_sheets');
+      await txn.delete('categories');
+      await _seedCategories(txn);
     });
     for (final row in photos) {
       try {

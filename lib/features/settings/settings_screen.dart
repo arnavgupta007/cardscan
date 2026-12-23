@@ -10,6 +10,7 @@ import '../auth/auth_provider.dart';
 import '../sync/sync_providers.dart';
 import '../privacy/privacy_screen.dart';
 import 'preprocessing_provider.dart';
+import '../categories/manage_categories_screen.dart';
 
 class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key});
@@ -74,6 +75,12 @@ class SettingsScreen extends ConsumerWidget {
                   );
               }
             },
+          ),
+          ListTile(
+            leading: const Icon(Icons.category_outlined),
+            title: const Text('Manage categories'),
+            subtitle: const Text('Create, rename, reorder and remove categories.'),
+            onTap: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const ManageCategoriesScreen())),
           ),
           ListTile(
             leading: const Icon(Icons.privacy_tip_outlined),
@@ -228,7 +235,18 @@ Future<void> _showDeleteMyData(
 String _csvCell(String value) => '"${value.replaceAll('"', '""')}"';
 Future<void> _exportCsv(BuildContext context) async {
   try {
-    final cards = await LocalDb.instance.getAll();
+    final db = LocalDb.instance;
+    final categories = await db.getCategories();
+    var selected = 'all';
+    if (context.mounted) {
+      selected = await showDialog<String>(context: context, builder: (ctx) => SimpleDialog(
+        title: const Text('Export CSV'),
+        children: [SimpleDialogOption(onPressed: () => Navigator.pop(ctx, 'all'), child: const Text('All categories')),
+          for (final category in categories) SimpleDialogOption(onPressed: () => Navigator.pop(ctx, category.id), child: Text(category.name))],
+      )) ?? 'cancel';
+    }
+    if (selected == 'cancel') return;
+    final cards = (await db.getAll()).where((saved) => selected == 'all' || saved.card.categoryId == selected).toList();
     const headers = [
       'Name',
       'Designation',
@@ -240,6 +258,7 @@ Future<void> _exportCsv(BuildContext context) async {
       'Notes',
       'Scanned At',
       'Card ID',
+      'Category',
     ];
     final lines = <String>[headers.map(_csvCell).join(',')];
     for (final s in cards) {
@@ -256,6 +275,7 @@ Future<void> _exportCsv(BuildContext context) async {
           c.notes,
           c.scannedAt.toIso8601String(),
           c.cardId,
+          categories.where((item) => item.id == c.categoryId).firstOrNull?.name ?? 'General',
         ].map(_csvCell).join(','),
       );
     }

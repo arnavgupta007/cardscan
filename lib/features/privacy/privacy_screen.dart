@@ -40,12 +40,6 @@ class PrivacyScreen extends StatelessWidget {
         Text(
           'Use Settings → Delete my data to remove local cards and photos, sign out, and see links and steps to revoke CardScan access and delete the spreadsheet from Google Drive. Removing local data does not delete the spreadsheet.',
         ),
-        SizedBox(height: 16),
-        Text(
-          'Contact',
-          style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-        ),
-        Text('Privacy contact: [REPLACE WITH YOUR CONTACT EMAIL]'),
       ],
     ),
   );

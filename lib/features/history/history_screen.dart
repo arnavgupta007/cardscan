@@ -8,12 +8,15 @@ import 'package:share_plus/share_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import '../../services/local_db.dart';
 import '../../models/business_card.dart';
+import '../../models/card_category.dart';
+import '../categories/category_providers.dart';
 import '../auth/auth_provider.dart';
 import '../sync/sync_providers.dart';
 import 'history_providers.dart';
 
 class HistoryScreen extends ConsumerStatefulWidget {
-  const HistoryScreen({super.key});
+  const HistoryScreen({super.key, this.initialCategoryId});
+  final String? initialCategoryId;
   @override
   ConsumerState<HistoryScreen> createState() => _HistoryScreenState();
 }
@@ -21,6 +24,13 @@ class HistoryScreen extends ConsumerStatefulWidget {
 class _HistoryScreenState extends ConsumerState<HistoryScreen> {
   final _search = TextEditingController();
   String _sort = 'Newest';
+  String? _categoryFilter;
+  final Set<int> _selectedIds = <int>{};
+  @override
+  void initState() {
+    super.initState();
+    _categoryFilter = widget.initialCategoryId;
+  }
   @override
   void dispose() {
     _search.dispose();
@@ -30,11 +40,16 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
   @override
   Widget build(BuildContext context) {
     final cards = ref.watch(savedCardsProvider);
+    final categories = ref.watch(categoriesProvider).asData?.value ?? const <CardCategory>[];
     final user = ref.watch(authProvider).asData?.value;
     return Scaffold(
       appBar: AppBar(
         title: const Text('Saved cards'),
         actions: [
+          if (_selectedIds.isNotEmpty)
+            IconButton(tooltip: 'Move selected', icon: const Icon(Icons.drive_file_move_outline), onPressed: () => _moveSelected(context, ref)),
+          if (_selectedIds.isNotEmpty)
+            IconButton(tooltip: 'Clear selection', icon: const Icon(Icons.close), onPressed: () => setState(_selectedIds.clear)),
           if (user != null)
             IconButton(
               tooltip: 'Open my Google Sheet',
@@ -54,6 +69,7 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
         data: (items) {
           final query = _search.text.trim().toLowerCase();
           final shown = items
+              .where((s) => _categoryFilter == null || s.card.categoryId == _categoryFilter)
               .where(
                 (s) => [
                   s.card.name,
@@ -80,6 +96,16 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
           );
           return Column(
             children: [
+              SizedBox(
+                height: 48,
+                child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 12), children: [
+                  ChoiceChip(label: const Text('All'), selected: _categoryFilter == null, onSelected: (_) => setState(() => _categoryFilter = null)),
+                  for (final category in categories) Padding(
+                    padding: const EdgeInsets.only(left: 8),
+                    child: ChoiceChip(avatar: CircleAvatar(radius: 6, backgroundColor: Color(category.colorValue)), label: Text(category.name), selected: _categoryFilter == category.id, onSelected: (_) => setState(() => _categoryFilter = category.id)),
+                  ),
+                ]),
+              ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
                 child: TextField(
@@ -135,16 +161,17 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
                             ),
                             child: Card(
                               child: ListTile(
-                                onTap: () => Navigator.push(
-                                  context,
-                                  MaterialPageRoute<void>(
-                                    builder: (_) =>
-                                        CardDetailScreen(saved: saved),
-                                  ),
-                                ),
-                                leading: const CircleAvatar(
-                                  child: Icon(Icons.badge_outlined),
-                                ),
+                                onLongPress: () => setState(() => _selectedIds.add(saved.id)),
+                                onTap: () {
+                                  if (_selectedIds.isNotEmpty) {
+                                    setState(() => _selectedIds.contains(saved.id) ? _selectedIds.remove(saved.id) : _selectedIds.add(saved.id));
+                                  } else {
+                                    Navigator.push(context, MaterialPageRoute<void>(builder: (_) => CardDetailScreen(saved: saved)));
+                                  }
+                                },
+                                leading: _selectedIds.isNotEmpty
+                                    ? Checkbox(value: _selectedIds.contains(saved.id), onChanged: (value) => setState(() => value == true ? _selectedIds.add(saved.id) : _selectedIds.remove(saved.id)))
+                                    : const CircleAvatar(child: Icon(Icons.badge_outlined)),
                                 title: Text(
                                   card.name.isEmpty
                                       ? (card.company.isEmpty
@@ -152,13 +179,21 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
                                             : card.company)
                                       : card.name,
                                 ),
-                                subtitle: Text(
-                                  [
-                                    card.company,
-                                    card.phone,
-                                    DateFormat.yMMMd().format(card.scannedAt),
-                                    _syncLabel(saved),
-                                  ].where((x) => x.isNotEmpty).join(' · '),
+                                subtitle: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text([card.company, card.phone, DateFormat.yMMMd().format(card.scannedAt), _syncLabel(saved)].where((x) => x.isNotEmpty).join(' · ')),
+                                    const SizedBox(height: 5),
+                                    Builder(builder: (context) {
+                                      final category = categories.where((c) => c.id == card.categoryId).firstOrNull;
+                                      final color = Color(category?.colorValue ?? 0xff0b765f);
+                                      return Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                        decoration: BoxDecoration(color: color.withValues(alpha: .12), borderRadius: BorderRadius.circular(10)),
+                                        child: Text(category?.name ?? 'General', style: TextStyle(color: color, fontSize: 11)),
+                                      );
+                                    }),
+                                  ],
                                 ),
                                 trailing: const Icon(Icons.chevron_right),
                               ),
@@ -179,9 +214,30 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
       : s.syncStatus == CardSyncStatus.pending
       ? 'Pending'
       : 'Local only';
+
+  Future<void> _moveSelected(BuildContext context, WidgetRef ref) async {
+    final categories = ref.read(categoriesProvider).asData?.value ?? const <CardCategory>[];
+    if (categories.isEmpty) return;
+    final destination = await showDialog<String>(context: context, builder: (ctx) => SimpleDialog(
+      title: const Text('Move selected cards to'),
+      children: [for (final category in categories)
+        SimpleDialogOption(onPressed: () => Navigator.pop(ctx, category.id), child: Text(category.name))],
+    ));
+    if (destination == null) return;
+    final cards = await LocalDb.instance.getAll();
+    final user = ref.read(authProvider).asData?.value;
+    for (final saved in cards.where((item) => _selectedIds.contains(item.id) && item.card.categoryId != destination)) {
+      await LocalDb.instance.update(saved.id, saved.card.copyWith(categoryId: destination), syncEmail: user?.email);
+    }
+    if (user != null) {
+      try { await ref.read(sheetsServiceProvider).syncPendingOperations(user.email); } catch (_) {}
+    }
+    _selectedIds.clear();
+    await ref.read(savedCardsProvider.notifier).reload();
+  }
   Future<void> _openSheet(String email) async {
     try {
-      final url = await ref.read(sheetsServiceProvider).spreadsheetUrl(email);
+      final url = await ref.read(sheetsServiceProvider).spreadsheetUrl(email, categoryId: _categoryFilter ?? CardCategory.generalId);
       await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
       if (!mounted) return;
       final note = ref.read(sheetsServiceProvider).takeNotice(email);
@@ -310,7 +366,7 @@ class CardDetailScreen extends ConsumerWidget {
             label: const Text('Save to phone contacts'),
           ),
           OutlinedButton.icon(
-            onPressed: () => _shareVCard(c),
+            onPressed: () => _shareVCard(c, ref.read(categoriesProvider).asData?.value ?? const <CardCategory>[]),
             icon: const Icon(Icons.share),
             label: const Text('Share as vCard (.vcf)'),
           ),
@@ -410,10 +466,12 @@ class EditCardScreen extends ConsumerStatefulWidget {
 
 class _EditCardScreenState extends ConsumerState<EditCardScreen> {
   late final Map<String, TextEditingController> fields;
+  late String categoryId;
   @override
   void initState() {
     super.initState();
     final c = widget.saved.card;
+    categoryId = c.categoryId;
     fields = {
       'name': TextEditingController(text: c.name),
       'designation': TextEditingController(text: c.designation),
@@ -435,11 +493,20 @@ class _EditCardScreenState extends ConsumerState<EditCardScreen> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) {
+    final categories = ref.watch(categoriesProvider).asData?.value ?? const <CardCategory>[];
+    return Scaffold(
     appBar: AppBar(title: const Text('Edit card')),
     body: ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        DropdownButtonFormField<String>(
+          initialValue: categories.any((item) => item.id == categoryId) ? categoryId : CardCategory.generalId,
+          decoration: const InputDecoration(labelText: 'Category', border: OutlineInputBorder()),
+          items: [for (final category in categories) DropdownMenuItem(value: category.id, child: Text(category.name))],
+          onChanged: (value) { if (value != null) categoryId = value; },
+        ),
+        const SizedBox(height: 14),
         for (final e in fields.entries)
           Padding(
             padding: const EdgeInsets.only(bottom: 12),
@@ -471,6 +538,7 @@ class _EditCardScreenState extends ConsumerState<EditCardScreen> {
               website: fields['website']!.text.trim(),
               address: fields['address']!.text.trim(),
               notes: fields['notes']!.text.trim(),
+              categoryId: categoryId,
             );
             final user = ref.read(authProvider).asData?.value;
             await LocalDb.instance.update(
@@ -497,13 +565,14 @@ class _EditCardScreenState extends ConsumerState<EditCardScreen> {
                   ),
                 ),
               );
-            }
+  }
           },
           child: const Text('Save changes'),
         ),
       ],
     ),
   );
+  }
 }
 
 Future<void> _contact(BuildContext context, BusinessCard c) async {
@@ -553,13 +622,15 @@ String _v(String s) => s
     .replaceAll('\n', '\\n')
     .replaceAll(',', '\\,')
     .replaceAll(';', '\\;');
-Future<void> _shareVCard(BusinessCard c) async {
+Future<void> _shareVCard(BusinessCard c, List<CardCategory> categories) async {
+  final categoryName = categories.where((item) => item.id == c.categoryId).firstOrNull?.name ?? 'General';
   final data = [
     'BEGIN:VCARD',
     'VERSION:3.0',
     'FN:${_v(c.name)}',
     'N:${_v(c.name)};;;;',
     if (c.company.isNotEmpty) 'ORG:${_v(c.company)}',
+    'CATEGORIES:${_v(categoryName)}',
     if (c.designation.isNotEmpty) 'TITLE:${_v(c.designation)}',
     if (c.phone.isNotEmpty) 'TEL;TYPE=CELL:${_v(c.phone)}',
     if (c.email.isNotEmpty) 'EMAIL:${_v(c.email)}',

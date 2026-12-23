@@ -1,9 +1,11 @@
 import 'package:uuid/uuid.dart';
+import 'card_category.dart';
 
 /// A business card and the fields saved to the user's spreadsheet.
 class BusinessCard {
   BusinessCard({
     String? cardId,
+    this.categoryId = CardCategory.generalId,
     this.name = '',
     this.designation = '',
     this.company = '',
@@ -16,6 +18,7 @@ class BusinessCard {
   }) : cardId = cardId ?? const Uuid().v4();
 
   final String cardId;
+  final String categoryId;
   final String name;
   final String designation;
   final String company;
@@ -28,6 +31,7 @@ class BusinessCard {
 
   Map<String, dynamic> toJson() => {
     'cardId': cardId,
+    'categoryId': categoryId,
     'name': name,
     'designation': designation,
     'company': company,
@@ -42,6 +46,7 @@ class BusinessCard {
   factory BusinessCard.fromJson(Map<String, dynamic> json) {
     return BusinessCard(
       cardId: json['cardId'] as String?,
+      categoryId: json['categoryId'] as String? ?? CardCategory.generalId,
       name: json['name'] as String? ?? '',
       designation: json['designation'] as String? ?? '',
       company: json['company'] as String? ?? '',
@@ -56,6 +61,7 @@ class BusinessCard {
 
   BusinessCard copyWith({
     String? cardId,
+    String? categoryId,
     String? name,
     String? designation,
     String? company,
@@ -68,6 +74,7 @@ class BusinessCard {
   }) {
     return BusinessCard(
       cardId: cardId ?? this.cardId,
+      categoryId: categoryId ?? this.categoryId,
       name: name ?? this.name,
       designation: designation ?? this.designation,
       company: company ?? this.company,

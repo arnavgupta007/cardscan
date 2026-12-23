@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../features/history/history_providers.dart';
 import '../../features/auth/auth_provider.dart';
@@ -12,6 +13,9 @@ import '../../services/ocr_service.dart';
 import '../../services/sheets_service.dart';
 import '../../services/sheets_logic.dart';
 import '../../features/sync/sync_providers.dart';
+import '../../features/categories/category_providers.dart';
+import '../../models/card_category.dart';
+import '../../services/category_logic.dart';
 import 'review_validation.dart';
 
 class ReviewScreen extends ConsumerStatefulWidget {
@@ -38,6 +42,37 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
   String? _focusedField;
   bool _saving = false;
   bool _allowPop = false;
+  String _selectedCategoryId = CardCategory.generalId;
+  static const _categoryColors = [0xff0b765f, 0xff3157a4, 0xffa45b20, 0xff7556a8, 0xffbf466b];
+
+  Future<void> _createCategory() async {
+    final nameController = TextEditingController();
+    var color = _categoryColors[0];
+    String? error;
+    final categories = ref.read(categoriesProvider).asData?.value ?? const <CardCategory>[];
+    final created = await showDialog<CardCategory>(context: context, builder: (dialogContext) => StatefulBuilder(
+      builder: (context, setDialogState) => AlertDialog(
+        title: const Text('New category'),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          TextField(controller: nameController, maxLength: 40, decoration: InputDecoration(labelText: 'Name', errorText: error)),
+          const SizedBox(height: 12),
+          Wrap(spacing: 8, children: [for (final value in _categoryColors) InkWell(
+            onTap: () => setDialogState(() => color = value),
+            child: CircleAvatar(radius: 17, backgroundColor: Color(value), child: color == value ? const Icon(Icons.check, color: Colors.white, size: 18) : null),
+          )]),
+        ]),
+        actions: [TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Cancel')),
+          FilledButton(onPressed: () async {
+            final message = CategoryLogic.validateName(nameController.text, categories);
+            if (message != null) { setDialogState(() => error = message); return; }
+            final result = await ref.read(categoriesProvider.notifier).add(nameController.text, color);
+            if (dialogContext.mounted) Navigator.pop(dialogContext, result);
+          }, child: const Text('Create'))],
+      ),
+    ));
+    nameController.dispose();
+    if (created != null && mounted) setState(() => _selectedCategoryId = created.id);
+  }
 
   static const _fieldNames = [
     'name',
@@ -53,6 +88,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
   @override
   void initState() {
     super.initState();
+    _restoreCategory();
     final card = widget.parsedCard.card;
     final values = {
       'name': card.name,
@@ -72,6 +108,12 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
       _focusNodes[field] = node;
       _controllers[field] = TextEditingController(text: values[field]);
     }
+  }
+
+  Future<void> _restoreCategory() async {
+    final prefs = SharedPreferencesAsync();
+    final value = await prefs.getString('cardscan_last_category_id');
+    if (value != null && mounted) setState(() => _selectedCategoryId = value);
   }
 
   @override
@@ -143,7 +185,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     if (!_valid || _saving) return;
     if (!(_formKey.currentState?.validate() ?? false)) return;
     setState(() => _saving = true);
-    final card = BusinessCard(
+    var card = BusinessCard(
       name: _controllers['name']!.text.trim(),
       designation: _controllers['designation']!.text.trim(),
       company: _controllers['company']!.text.trim(),
@@ -152,10 +194,38 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
       website: _controllers['website']!.text.trim(),
       address: _controllers['address']!.text.trim(),
       notes: _controllers['notes']!.text.trim(),
+      categoryId: _selectedCategoryId,
       scannedAt: widget.parsedCard.card.scannedAt,
     );
     final user = ref.read(authProvider).asData?.value;
     final db = LocalDb.instance;
+    await SharedPreferencesAsync().setString('cardscan_last_category_id', _selectedCategoryId);
+    final existing = (await db.getAll()).where((saved) =>
+      saved.card.cardId != card.cardId && CategoryLogic.sameContact(
+        card.email, card.phone, saved.card.email, saved.card.phone,
+      )).firstOrNull;
+    if (existing != null) {
+      final categories = await db.getCategories();
+      final existingCategory = categories.where((item) => item.id == existing.card.categoryId).firstOrNull?.name ?? 'General';
+      final choice = await _askLocalDuplicateChoice(existingCategory);
+      if (!mounted) return;
+      if (choice == null || choice == _DuplicateChoice.skip) {
+        setState(() => _saving = false);
+        return;
+      }
+      if (choice == _DuplicateChoice.updateExisting) {
+        card = card.copyWith(cardId: existing.card.cardId, categoryId: existing.card.categoryId);
+        await db.update(existing.id, card, syncEmail: user?.email);
+        try { await db.saveCardPhotos(card.cardId, widget.imagePaths); } catch (_) {}
+        ref.invalidate(savedCardsProvider);
+        if (!mounted) return;
+        final messenger = ScaffoldMessenger.of(context);
+        _allowPop = true;
+        Navigator.of(context).popUntil((route) => route.isFirst);
+        messenger.showSnackBar(SnackBar(content: Text('Updated the contact in $existingCategory.')));
+        return;
+      }
+    }
     int localId;
     try {
       localId = await db.insert(
@@ -280,6 +350,19 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     );
   }
 
+  Future<_DuplicateChoice?> _askLocalDuplicateChoice(String category) => showDialog<_DuplicateChoice>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('This contact already exists'),
+      content: Text('Already saved in $category.'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, _DuplicateChoice.skip), child: const Text('Skip')),
+        TextButton(onPressed: () => Navigator.pop(context, _DuplicateChoice.saveAnyway), child: const Text('Save anyway')),
+        FilledButton(onPressed: () => Navigator.pop(context, _DuplicateChoice.updateExisting), child: const Text('Update existing')),
+      ],
+    ),
+  );
+
   Future<void> _showRawText() async {
     final lines = widget.ocrResult.lines;
     await showModalBottomSheet<void>(
@@ -377,14 +460,30 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
         }
       },
       child: Scaffold(
-        appBar: AppBar(title: const Text('Review card')),
+        backgroundColor: const Color(0xfff3f9f6),
+        appBar: AppBar(
+          backgroundColor: const Color(0xfff3f9f6),
+          title: const Text('Review card', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+          actions: [
+            TextButton(
+              onPressed: _valid && !_saving ? _save : null,
+              child: _saving ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Text('Save', style: TextStyle(fontWeight: FontWeight.w600)),
+            ),
+            const SizedBox(width: 6),
+          ],
+        ),
         body: Form(
           key: _formKey,
           child: ListView(
-            padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
             children: [
               _imageStrip(),
-              const SizedBox(height: 20),
+              const SizedBox(height: 14),
+              _categoryPicker(),
+              const Padding(
+                padding: EdgeInsets.only(top: 1, bottom: 8),
+                child: Text('Scanned information', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+              ),
               _field(
                 'name',
                 'Name',
@@ -444,28 +543,32 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
                 maxLines: 3,
                 textCapitalization: TextCapitalization.sentences,
               ),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton.icon(
-                  onPressed: _showRawText,
-                  icon: const Icon(Icons.text_snippet_outlined),
-                  label: const Text('Raw text'),
-                ),
-              ),
-              const SizedBox(height: 8),
-              FilledButton(
-                onPressed: _valid && !_saving ? _save : null,
-                child: _saving
-                    ? const SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Text('Save'),
-              ),
-              const SizedBox(height: 8),
-              OutlinedButton(onPressed: _discard, child: const Text('Discard')),
+              Align(alignment: Alignment.centerLeft, child: TextButton.icon(onPressed: _showRawText, icon: const Icon(Icons.text_snippet_outlined, size: 18), label: const Text('View raw OCR text'))),
             ],
+          ),
+        ),
+        bottomNavigationBar: SafeArea(
+          top: false,
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+            decoration: const BoxDecoration(color: Color(0xfff3f9f6), border: Border(top: BorderSide(color: Color(0xffdce9e3)))),
+            child: Row(children: [
+              Expanded(child: FilledButton.icon(
+                onPressed: _valid && !_saving ? _save : null,
+                icon: const Icon(Icons.check_circle_outline, size: 18),
+                label: Text(_saving ? 'Saving…' : 'Save card'),
+                style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(44), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9))),
+              )),
+              const SizedBox(width: 10),
+              OutlinedButton(
+                onPressed: () async {
+                  if (_isDirty && !await _confirmLeave(discard: false)) return;
+                  if (mounted) Navigator.of(context).pop();
+                },
+                style: OutlinedButton.styleFrom(minimumSize: const Size(78, 44), foregroundColor: const Color(0xff245e50), side: const BorderSide(color: Color(0xffb8d0c6)), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9))),
+                child: const Text('Retake'),
+              ),
+            ]),
           ),
         ),
       ),
@@ -473,7 +576,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
   }
 
   Widget _imageStrip() => SizedBox(
-    height: 118,
+    height: 100,
     child: ListView.separated(
       scrollDirection: Axis.horizontal,
       itemCount: widget.imagePaths.length,
@@ -488,12 +591,12 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
                 borderRadius: BorderRadius.circular(12),
                 child: Image.file(
                   File(path),
-                  width: 138,
-                  height: 88,
+                  width: 168,
+                  height: 78,
                   fit: BoxFit.cover,
                   errorBuilder: (context, error, stackTrace) => Container(
-                    width: 138,
-                    height: 88,
+                  width: 168,
+                  height: 78,
                     color: Theme.of(
                       context,
                     ).colorScheme.surfaceContainerHighest,
@@ -503,13 +606,60 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
                 ),
               ),
               const SizedBox(height: 4),
-              Text(index == 0 ? 'Front · tap to zoom' : 'Back · tap to zoom'),
+              Text(index == 0 ? 'Front' : 'Back', style: const TextStyle(fontSize: 11, color: Color(0xff596c65))),
             ],
           ),
         );
       },
     ),
   );
+
+  Widget _categoryPicker() {
+    final categories = ref.watch(categoriesProvider).asData?.value ?? const <CardCategory>[];
+    final ids = categories.map((item) => item.id).toSet();
+    final selected = ids.contains(_selectedCategoryId) ? _selectedCategoryId : CardCategory.generalId;
+    final selectedCategory = categories.where((item) => item.id == selected).firstOrNull;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Padding(padding: EdgeInsets.only(bottom: 5), child: Text('Category', style: TextStyle(fontSize: 11, color: Color(0xff60736c)))),
+          PopupMenuButton<String>(
+            tooltip: 'Choose category',
+            offset: const Offset(0, 46),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            onSelected: (value) {
+              if (value == '__new_category__') { _createCategory(); return; }
+              setState(() => _selectedCategoryId = value);
+            },
+            itemBuilder: (context) => [
+              for (final category in categories)
+                PopupMenuItem(value: category.id, height: 42, child: Row(children: [
+                  CircleAvatar(radius: 6, backgroundColor: Color(category.colorValue)),
+                  const SizedBox(width: 9), Expanded(child: Text(category.name, style: const TextStyle(fontSize: 13))),
+                  if (category.id == selected) const Icon(Icons.check, size: 16, color: Color(0xff176b5b)),
+                ])),
+              const PopupMenuDivider(),
+              const PopupMenuItem(value: '__new_category__', height: 42, child: Row(children: [Icon(Icons.add, size: 17), SizedBox(width: 8), Text('New category', style: TextStyle(fontSize: 13))])),
+            ],
+            child: Container(
+              height: 40,
+              padding: const EdgeInsets.symmetric(horizontal: 11),
+              decoration: BoxDecoration(color: Colors.white, border: Border.all(color: const Color(0xffcbded4)), borderRadius: BorderRadius.circular(9)),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                CircleAvatar(radius: 5, backgroundColor: Color(selectedCategory?.colorValue ?? 0xff176b5b)),
+                const SizedBox(width: 8),
+                Text(selectedCategory?.name ?? 'General', style: const TextStyle(fontSize: 13)),
+                const SizedBox(width: 12),
+                const Icon(Icons.expand_more, size: 18),
+              ]),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
   Widget _field(
     String keyName,
@@ -541,16 +691,24 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
         },
         decoration: InputDecoration(
           labelText: label,
+          prefixIcon: Icon(switch (keyName) {
+            'name' => Icons.person_outline,
+            'designation' => Icons.work_outline,
+            'company' => Icons.business_outlined,
+            'phone' => Icons.call_outlined,
+            'email' => Icons.mail_outline,
+            'website' => Icons.language_outlined,
+            'address' => Icons.location_on_outlined,
+            _ => Icons.notes_outlined,
+          }, size: 19, color: const Color(0xff55766a)),
           helperText: warning ?? (lowConfidence ? 'Please check' : null),
           helperStyle: TextStyle(
             color: warning != null ? color.tertiary : Colors.deepOrange,
           ),
-          enabledBorder: lowConfidence
-              ? OutlineInputBorder(
-                  borderSide: const BorderSide(color: Colors.deepOrange),
-                  borderRadius: BorderRadius.circular(12),
-                )
-              : null,
+          enabledBorder: OutlineInputBorder(
+            borderSide: BorderSide(color: lowConfidence ? Colors.deepOrange : const Color(0xffd9e7e0)),
+            borderRadius: BorderRadius.circular(10),
+          ),
           focusedBorder: lowConfidence
               ? OutlineInputBorder(
                   borderSide: const BorderSide(
@@ -560,7 +718,10 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
                   borderRadius: BorderRadius.circular(12),
                 )
               : null,
-          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+          filled: true,
+          fillColor: Colors.white,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
         ),
       ),
     );
